@@ -1,0 +1,98 @@
+//===RECEPTOR===
+#include <RH_ASK.h>
+#include <SPI.h>
+#include <Arduino.h>
+
+// PINOS (Mantidos)
+#define RX_PIN 11   
+#define TX_PIN 12   
+
+#define LED_L1 4
+#define LED_L2 5
+#define LED_L3 6
+
+#define MAX_SEQUENCE_SIZE 3
+#define PACKET_SIZE (MAX_SEQUENCE_SIZE + 2) 
+
+#define ACK_CODE  0xAA
+#define NACK_CODE 0x55
+
+// === MUDANÇA AQUI: Velocidade baixada para 500 ===
+RH_ASK driver(500, RX_PIN, TX_PIN);
+
+byte RX_packet[PACKET_SIZE];
+byte TX_buffer[1];
+uint8_t lastMsgID = 255; 
+
+byte calculateChecksum(byte* data, int size) {
+  byte c = 0;
+  for (int i = 0; i < size; i++) c += data[i];
+  return c;
+}
+
+void displaySequence(byte* sequence) {
+  Serial.println("Piscando LEDs...");
+  for (int i = 0; i < MAX_SEQUENCE_SIZE; i++) {
+    int led = 0;
+    if (sequence[i] == 1) led = LED_L1;
+    else if (sequence[i] == 2) led = LED_L2;
+    else if (sequence[i] == 3) led = LED_L3;
+    
+    if (led != 0) {
+      digitalWrite(led, HIGH); delay(400);
+      digitalWrite(led, LOW);  delay(200);
+    }
+  }
+}
+
+void setup() {
+  Serial.begin(9600);
+  pinMode(LED_L1, OUTPUT); pinMode(LED_L2, OUTPUT); pinMode(LED_L3, OUTPUT);
+  if (!driver.init()) { Serial.println("Erro Driver"); while(1); }
+  Serial.println("Receptor (500bps) Pronto.");
+}
+
+void loop() {
+  uint8_t buflen = PACKET_SIZE;
+  
+  if (driver.recv(RX_packet, &buflen)) {
+    if (buflen == PACKET_SIZE) {
+      
+      uint8_t id = RX_packet[MAX_SEQUENCE_SIZE];
+      byte rcvChk = RX_packet[MAX_SEQUENCE_SIZE + 1];
+      byte calcChk = calculateChecksum(RX_packet, MAX_SEQUENCE_SIZE + 1);
+
+      Serial.print("CHK Recebido: "); Serial.print(rcvChk);
+      Serial.print(" | CHK Calculado: "); Serial.println(calcChk);
+
+      if (rcvChk == calcChk) {
+        // CHECKSUM OK -> Envia ACK
+        TX_buffer[0] = ACK_CODE;
+        // Envia ACK várias vezes para garantir
+        for(int k=0; k<5; k++){
+           driver.send(TX_buffer, 1);
+           driver.waitPacketSent();
+           delay(10);
+        }
+        Serial.println("ACK Enviado.");
+
+        if (id != lastMsgID) {
+           displaySequence(RX_packet); // Pisca os LEDs apenas se for nova
+           lastMsgID = id;
+        }
+
+        // Limpa buffer de lixo
+        uint8_t dumpLen = PACKET_SIZE;
+        byte dumpBuf[PACKET_SIZE];
+        while (driver.recv(dumpBuf, &dumpLen));
+
+      } else {
+        // CHECKSUM ERRO -> Envia NACK
+        Serial.println("Erro de Checksum! Solicitando retransmissao...");
+        TX_buffer[0] = NACK_CODE;
+        driver.send(TX_buffer, 1);
+        driver.waitPacketSent();
+      }
+    }
+  }
+}

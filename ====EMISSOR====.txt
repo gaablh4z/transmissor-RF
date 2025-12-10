@@ -1,0 +1,134 @@
+//====EMISSOR====
+#include <RH_ASK.h>
+#include <SPI.h>
+#include <Arduino.h>
+
+// PINOS (Mantidos)
+#define TX_PIN 11      // Envia
+#define RX_PIN 12      // Recebe
+
+// Botões
+#define PIN_P1 4
+#define PIN_P2 5
+#define PIN_P3 6
+#define PIN_RESET 7
+#define PIN_SEND 8
+#define LED_L0 9 
+
+#define MAX_SEQUENCE_SIZE 3
+#define PACKET_SIZE (MAX_SEQUENCE_SIZE + 2) 
+
+#define ACK_CODE  0xAA
+#define NACK_CODE 0x55
+
+// === MUDANÇA AQUI: Velocidade baixada para 500 ===
+RH_ASK driver(500, RX_PIN, TX_PIN); 
+
+byte sequence[MAX_SEQUENCE_SIZE];
+int sequenceIndex = 0;
+byte TX_packet[PACKET_SIZE];
+byte RX_buffer[1];
+uint8_t msgID = 0;
+
+byte calculateChecksum(byte* data, int size) {
+  byte c = 0;
+  for (int i = 0; i < size; i++) c += data[i];
+  return c;
+}
+
+void signalACK() {
+  // 2 Piscadas = SUCESSO (ACK)
+  for (int i = 0; i < 2; i++) {
+    digitalWrite(LED_L0, HIGH); delay(150);
+    digitalWrite(LED_L0, LOW);  delay(150);
+  }
+}
+
+void signalNACK() {
+  // 3 Piscadas = ERRO DE DADOS (NACK)
+  for (int i = 0; i < 3; i++) {
+    digitalWrite(LED_L0, HIGH); delay(300);
+    digitalWrite(LED_L0, LOW);  delay(300);
+  }
+}
+
+void setup() {
+  Serial.begin(9600);
+  pinMode(PIN_P1, INPUT_PULLUP); pinMode(PIN_P2, INPUT_PULLUP);
+  pinMode(PIN_P3, INPUT_PULLUP); pinMode(PIN_RESET, INPUT_PULLUP);
+  pinMode(PIN_SEND, INPUT_PULLUP); pinMode(LED_L0, OUTPUT);
+  
+  if (!driver.init()) { Serial.println("Erro Driver"); while(1); }
+  Serial.println("Emissor (500bps) Pronto.");
+}
+
+void transmitData() {
+  digitalWrite(LED_L0, LOW); 
+  msgID++; 
+  
+  bool success = false;
+  int attempts = 0;
+
+  // Tenta até 5 vezes
+  while (!success && attempts < 5) {
+    attempts++;
+    
+    // 1. Monta Pacote
+    for (int i = 0; i < MAX_SEQUENCE_SIZE; i++) TX_packet[i] = sequence[i];
+    TX_packet[MAX_SEQUENCE_SIZE] = msgID;
+    TX_packet[MAX_SEQUENCE_SIZE+1] = calculateChecksum(TX_packet, MAX_SEQUENCE_SIZE+1);
+
+    Serial.print("Tentativa "); Serial.print(attempts); Serial.println(" enviando...");
+    
+    // 2. Envia
+    driver.send((uint8_t*)TX_packet, PACKET_SIZE);
+    driver.waitPacketSent();
+
+    // 3. Aguarda ACK
+    unsigned long start = millis();
+    // Timeout maior pois a velocidade é menor
+    while (millis() - start < 4000) {
+      uint8_t buflen = sizeof(RX_buffer);
+      if (driver.recv(RX_buffer, &buflen)) {
+        if (RX_buffer[0] == ACK_CODE) {
+          Serial.println(">>> ACK Recebido! (Sucesso) <<<");
+          signalACK();
+          success = true;
+          sequenceIndex = 0; 
+          break;
+        } else if (RX_buffer[0] == NACK_CODE) {
+          Serial.println(">>> NACK Recebido (Erro Checksum) <<<");
+          signalNACK();
+          delay(1000); // Espera um pouco antes de reenviar
+          break; 
+        }
+      }
+    }
+  }
+  
+  if (!success) {
+    Serial.println("FALHA: Sem resposta.");
+    // Pisca rápido 10x
+    for(int i=0; i<10; i++) { digitalWrite(LED_L0, !digitalRead(LED_L0)); delay(50); }
+    sequenceIndex = 0; 
+  }
+}
+
+void loop() {
+  // Pisca L0 a cada 2s (Heartbeat)
+  static unsigned long t = 0;
+  if (millis() - t > 2000) { digitalWrite(LED_L0, !digitalRead(LED_L0)); t = millis(); }
+
+  if (sequenceIndex < MAX_SEQUENCE_SIZE) {
+    if (digitalRead(PIN_P1) == LOW) { sequence[sequenceIndex++] = 1; delay(300); }
+    if (digitalRead(PIN_P2) == LOW) { sequence[sequenceIndex++] = 2; delay(300); }
+    if (digitalRead(PIN_P3) == LOW) { sequence[sequenceIndex++] = 3; delay(300); }
+  }
+
+  if (digitalRead(PIN_RESET) == LOW) { sequenceIndex = 0; while(digitalRead(PIN_RESET)==LOW); }
+
+  if (sequenceIndex == MAX_SEQUENCE_SIZE && digitalRead(PIN_SEND) == LOW) {
+    transmitData();
+    while(digitalRead(PIN_SEND) == LOW);
+  }
+}
